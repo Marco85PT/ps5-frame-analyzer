@@ -5,12 +5,14 @@ import sys
 import numpy as np
 from PySide6.QtCore import QThread, Qt, QRectF, QPointF, QTimer
 from PySide6.QtGui import QImage, QPainter, QPen, QPixmap, QColor, QFont
+from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from ps5_frame_analyzer.capture import CaptureWorker
+from ps5_frame_analyzer.device_capture import VideoDeviceCaptureWorker
 from ps5_frame_analyzer.windows import list_windows
 
 log = logging.getLogger(__name__)
@@ -75,24 +77,36 @@ class HistoryChart(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PS5 Frame Analyzer — Chiaki-ng")
+        self.setWindowTitle("PS5 Frame Analyzer — Analisi video")
         self.resize(1160, 900)
         self._thread = None
         self._worker = None
         self._capture_running = False
         self._last_metrics_arrival = None
+        self._capture_source_label = ""
+        self.video_devices = []
 
         root = QWidget()
         layout = QVBoxLayout(root)
         layout.setSpacing(10)
         top = QHBoxLayout()
+        self.source = QComboBox()
+        self.source.addItem("Finestra Windows", "window")
+        self.source.addItem("Scheda di acquisizione", "device")
+        self.window_label = QLabel("Finestra:")
         self.windows = QComboBox()
-        self.refresh_button = QPushButton("Aggiorna finestre")
+        self.device_label = QLabel("Dispositivo video:")
+        self.devices = QComboBox()
+        self.refresh_button = QPushButton("Aggiorna sorgenti")
         self.start_button = QPushButton("Avvia monitor")
         self.stop_button = QPushButton("Stop")
         self.stop_button.setEnabled(False)
-        top.addWidget(QLabel("Finestra Chiaki-ng"))
+        top.addWidget(QLabel("Fonte:"))
+        top.addWidget(self.source)
+        top.addWidget(self.window_label)
         top.addWidget(self.windows, 1)
+        top.addWidget(self.device_label)
+        top.addWidget(self.devices, 1)
         top.addWidget(self.refresh_button)
         top.addWidget(self.start_button)
         top.addWidget(self.stop_button)
@@ -137,7 +151,7 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.duration)
         layout.addLayout(controls)
 
-        self.preview = QLabel("Apri Chiaki-ng, connettiti alla PS5, seleziona la finestra e avvia il monitor")
+        self.preview = QLabel("Scegli una finestra oppure collega e seleziona una scheda video, poi avvia il monitor")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(300)
         self.preview.setStyleSheet("background:#090d14;border:1px solid #253044;border-radius:10px;color:#8995a8")
@@ -150,7 +164,7 @@ class MainWindow(QMainWindow):
         charts.addWidget(self.ft_chart)
         layout.addLayout(charts, 1)
 
-        self.status = QLabel("Stima dei fotogrammi distinti visibili nella finestra di Chiaki-ng; non legge i dati interni della PS5.")
+        self.status = QLabel("La stima si basa sui cambiamenti visivi della sorgente selezionata; non legge gli FPS interni della console.")
         self.status.setWordWrap(True)
         self.status.setStyleSheet("color:#9aa8bb;padding:4px")
         layout.addWidget(self.status)
@@ -158,6 +172,8 @@ class MainWindow(QMainWindow):
         self.setStyleSheet("QMainWindow,QWidget{background:#111722;color:#e8edf5} QPushButton,QComboBox{background:#202b3a;border:1px solid #33435a;border-radius:6px;padding:8px} QPushButton:hover{background:#2b3a4d} QSlider::groove:horizontal{height:5px;background:#33435a} QSlider::handle:horizontal{background:#65e0b2;width:13px;margin:-5px 0;border-radius:6px}")
 
         self.refresh_button.clicked.connect(self.refresh_windows)
+        self.refresh_button.clicked.connect(self.refresh_video_devices)
+        self.source.currentIndexChanged.connect(self.update_source_controls)
         self.start_button.clicked.connect(self.start_capture)
         self.stop_button.clicked.connect(self.stop_capture)
         self.sensitivity.valueChanged.connect(self.change_sensitivity)
@@ -165,38 +181,87 @@ class MainWindow(QMainWindow):
         self.notice_timer.setInterval(400)
         self.notice_timer.timeout.connect(self.refresh_measurement_notice)
         self.notice_timer.start()
+        self.media_devices = QMediaDevices(self)
+        self.media_devices.videoInputsChanged.connect(self.refresh_video_devices)
         self.refresh_windows()
+        self.refresh_video_devices()
+        self.update_source_controls()
 
     def refresh_windows(self):
         self.windows.clear()
         try:
             for hwnd, title in list_windows():
                 self.windows.addItem(title, hwnd)
-            self.status.setText(f"Finestre visibili trovate: {self.windows.count()} · Seleziona la finestra di Chiaki-ng.")
+            if self.source.currentData() == "window":
+                self.status.setText(f"Finestre visibili trovate: {self.windows.count()}.")
         except Exception as exc:
-            QMessageBox.critical(self, "Finestre non disponibili", str(exc))
+            log.exception("Could not enumerate windows")
+            self.status.setText(f"Impossibile elencare le finestre: {exc}")
+
+    def refresh_video_devices(self):
+        self.devices.clear()
+        try:
+            self.video_devices = list(QMediaDevices.videoInputs())
+            for index, device in enumerate(self.video_devices):
+                self.devices.addItem(device.description(), index)
+            if not self.video_devices:
+                self.devices.addItem("Nessun dispositivo video rilevato", -1)
+                if self.source.currentData() == "device":
+                    self.status.setText("Windows non ha rilevato dispositivi video. Collega la scheda e aggiorna le sorgenti.")
+            elif self.source.currentData() == "device":
+                self.status.setText(f"Dispositivi video rilevati: {len(self.video_devices)}.")
+        except Exception as exc:
+            self.video_devices = []
+            self.devices.addItem("Elenco dispositivi non disponibile", -1)
+            log.exception("Could not enumerate video devices")
+            self.status.setText(f"Impossibile elencare i dispositivi video: {exc}")
+
+    def update_source_controls(self, *_args):
+        use_window = self.source.currentData() == "window"
+        self.window_label.setVisible(use_window)
+        self.windows.setVisible(use_window)
+        self.device_label.setVisible(not use_window)
+        self.devices.setVisible(not use_window)
+        if not self._capture_running:
+            self.windows.setEnabled(use_window)
+            self.devices.setEnabled(not use_window)
 
     def start_capture(self):
-        title = self.windows.currentText()
-        if not title:
-            QMessageBox.information(self, "Selezione richiesta", "Apri Chiaki-ng e seleziona una finestra visibile.")
-            return
+        if self.source.currentData() == "window":
+            title = self.windows.currentText()
+            if not title:
+                QMessageBox.information(self, "Selezione richiesta", "Aggiorna l'elenco e seleziona una finestra visibile.")
+                return
+            worker = CaptureWorker(title)
+            self._capture_source_label = f"finestra {title}"
+        else:
+            device_index = self.devices.currentData()
+            if device_index is None or device_index < 0 or device_index >= len(self.video_devices):
+                QMessageBox.information(self, "Scheda non rilevata", "Collega la scheda di acquisizione e aggiorna le sorgenti. Deve apparire a Windows come dispositivo video.")
+                return
+            device = self.video_devices[device_index]
+            worker = VideoDeviceCaptureWorker(device)
+            self._capture_source_label = f"dispositivo {device.description()}"
         self._thread = QThread(self)
         self._capture_running = True
         self._last_metrics_arrival = __import__("time").monotonic()
-        self._worker = CaptureWorker(title)
+        self._worker = worker
         self._worker.sensitivity = self.sensitivity.value()
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.frame_ready.connect(self.show_frame)
         self._worker.metrics_ready.connect(self.show_metrics)
         self._worker.status.connect(self.status.setText)
-        self._worker.failed.connect(lambda message: QMessageBox.critical(self, "Errore WGC", message))
+        self._worker.failed.connect(lambda message: QMessageBox.critical(self, "Errore di acquisizione", message))
         self._worker.finished.connect(self._thread.quit)
         self._thread.finished.connect(self.capture_finished)
         self._thread.start()
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.source.setEnabled(False)
+        self.refresh_button.setEnabled(False)
+        self.windows.setEnabled(False)
+        self.devices.setEnabled(False)
 
     def change_sensitivity(self, value: int):
         self.sensitivity_value.setText(f"{value} / 16")
@@ -216,7 +281,7 @@ class MainWindow(QMainWindow):
         self._last_metrics_arrival = time.monotonic()
         if data["visual_change_age"] <= 1.0:
             self.fps.setText(f"{data['fps']:.1f}")
-            self.status.setText("FPS stimati dai cambiamenti visivi rilevati nel flusso Chiaki-ng; non sono gli FPS interni della PS5.")
+            self.status.setText("FPS stimati dai cambiamenti visivi della sorgente selezionata; non sono gli FPS interni della console.")
         else:
             self.fps.setText("—")
             self.status.setText("Scena quasi immobile: FPS non stimabili dai pixel in questo momento. Non significa necessariamente che il gioco stia andando a pochi FPS.")
@@ -252,7 +317,10 @@ class MainWindow(QMainWindow):
         if self._worker is not None:
             self._worker = None
         self._thread = None
-        self.status.setText("Acquisizione terminata. Le misure descrivono solo la sessione visualizzata in Chiaki-ng.")
+        self.status.setText(f"Acquisizione terminata dalla sorgente: {self._capture_source_label}.")
+        self.source.setEnabled(True)
+        self.refresh_button.setEnabled(True)
+        self.update_source_controls()
 
     def closeEvent(self, event):
         if self._worker:
@@ -269,3 +337,4 @@ def main():
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
+
