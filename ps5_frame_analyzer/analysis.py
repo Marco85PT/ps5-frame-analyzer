@@ -1,4 +1,4 @@
-"""Lightweight visual frame-change estimator for the Chiaki-ng window."""
+﻿"""Lightweight visual frame-change estimator for the Chiaki-ng window."""
 from __future__ import annotations
 
 from collections import deque
@@ -29,6 +29,11 @@ class LiveFrameAnalyzer:
         self.fps_history: deque[float] = deque(maxlen=300)
         self.ft_history: deque[float] = deque(maxlen=300)
         self.change_times: deque[float] = deque()
+        
+        # NUOVE METRICHE PER FRAME STATICI
+        self.static_frames = 0      # Frame ricevuti ma senza cambiamenti visivi
+        self.total_frame_count = 0 # Conteggio totale di frame ricevuti
+        self.last_frame_time = None # Ultimo timestamp del frame ricevuto
 
     @staticmethod
     def _signature(frame: np.ndarray) -> np.ndarray:
@@ -43,6 +48,8 @@ class LiveFrameAnalyzer:
     def process(self, frame: np.ndarray, sensitivity: int | None = None) -> tuple[bool, dict | None]:
         now = time.monotonic()
         self.received += 1
+        self.total_frame_count += 1  # NUOVO: conteggio totale frame
+        
         if sensitivity is not None:
             self.sensitivity = sensitivity
         current = self._signature(frame)
@@ -69,6 +76,13 @@ class LiveFrameAnalyzer:
             self.previous = current
         else:
             self.repeated += 1
+            self.static_frames += 1  # NUOVO: conteggio frame statici
+
+        # NUOVO: tracking timestamp per frame rate temporale
+        if self.last_frame_time is not None and now - self.last_frame_time < 0.1:
+            # Frame ricevuto troppo presto -> probabilmente duplicato/compresso
+            pass
+        self.last_frame_time = now
 
         while self.change_times and now - self.change_times[0] > 1.5:
             self.change_times.popleft()
@@ -92,6 +106,18 @@ class LiveFrameAnalyzer:
         else:
             mean_ms = p99_ms = p999_ms = median_ms = 0.0
             stutters = 0
+        
+        # NUOVO: calcola frame rate basato sul tempo tra frame totali
+        recent_frame_times = [now]
+        while len(recent_frame_times) > 10:
+            recent_frame_times.pop(0)
+        
+        frame_rate_fps = 0.0
+        if len(recent_frame_times) >= 2:
+            time_diff = recent_frame_times[-1] - recent_frame_times[0]
+            if time_diff > 0:
+                frame_rate_fps = len(recent_frame_times) / time_diff
+        
         return changed, {
             "fps": fps,
             "visual_change_age": change_age,
@@ -100,8 +126,10 @@ class LiveFrameAnalyzer:
             "low_1_percent": 1000.0 / p99_ms if p99_ms > 0 else 0.0,
             "low_0_1_percent": 1000.0 / p999_ms if p999_ms > 0 else 0.0,
             "repeated": self.repeated,
-            "received": self.received,
-            "repeat_percent": self.repeated * 100.0 / self.received,
+            "static_frames": self.static_frames,  # NUOVO
+            "total_frame_count": self.total_frame_count,  # NUOVO
+            "repeat_percent": self.repeated * 100.0 / self.received if self.received > 0 else 0.0,
+            "frame_rate_fps": frame_rate_fps,  # NUOVO: FPS basato su tempo
             "stutters": stutters,
             "duration": elapsed,
             "fps_history": list(self.fps_history),

@@ -1,4 +1,4 @@
-"""Live Chiaki-ng preview and visual frame-pacing estimate dashboard."""
+﻿"""Live Chiaki-ng preview and visual frame-pacing estimate dashboard."""
 import logging
 import sys
 
@@ -132,6 +132,9 @@ class MainWindow(QMainWindow):
             "frame_time_ms": MetricCard("Frame time medio", suffix=" ms"),
             "repeat_percent": MetricCard("Frame invariati", suffix="%"),
             "stutters": MetricCard("Stutter stimati"),
+            "static_frames": MetricCard("Frame statici totali"),
+            "total_frame_count": MetricCard("Frame totali ricevuti"),
+            "frame_rate_fps": MetricCard("FPS temporale reale"),
         }
         for card in self.cards.values():
             stats.addWidget(card, 1)
@@ -291,6 +294,9 @@ class MainWindow(QMainWindow):
         self.cards["frame_time_ms"].set_value(f"{data['frame_time_ms']:.2f} ms")
         self.cards["repeat_percent"].set_value(f"{data['repeat_percent']:.1f}% ({data['repeated']})")
         self.cards["stutters"].set_value(str(data["stutters"]))
+        self.cards["static_frames"].set_value(f"{data['static_frames']}")
+        self.cards["total_frame_count"].set_value(f"{data['total_frame_count']}")
+        self.cards["frame_rate_fps"].set_value(f"{data['frame_rate_fps']:.1f} FPS")
         seconds = int(data["duration"])
         self.duration.setText(f"Sessione: {seconds // 60:02d}:{seconds % 60:02d}")
         self.fps_chart.set_values(data["fps_history"])
@@ -337,4 +343,3 @@ def main():
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
-
